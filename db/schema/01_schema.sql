@@ -74,6 +74,7 @@ CREATE TABLE courier_pay (
     amount numeric(14,2) NOT NULL,
     coefficient_used numeric(2,1) NOT NULL,
     PRIMARY KEY (year, month, courier_id),
+    CONSTRAINT courier_pay_year_range CHECK (year BETWEEN 1 AND 9999),
     CONSTRAINT courier_pay_month_range CHECK (month BETWEEN 1 AND 12),
     CONSTRAINT courier_pay_amount_nonnegative CHECK (amount >= 0 AND amount < 'Infinity'::numeric),
     CONSTRAINT courier_pay_coefficient_range CHECK (coefficient_used BETWEEN 0.1 AND 0.5)
@@ -160,7 +161,7 @@ CREATE TABLE review (
 );
 
 CREATE INDEX product_restaurant_idx ON product (restaurant_id);
-CREATE INDEX order_delivered_by_courier_idx ON "order" (courier_id, order_timestamp)
+CREATE INDEX order_delivered_by_courier_idx ON "order" (courier_id, delivery_timestamp)
 WHERE status = 'доставлен';
 CREATE INDEX order_structure_product_idx ON order_structure (product_id);
 CREATE INDEX payment_order_idx ON payment (order_id);

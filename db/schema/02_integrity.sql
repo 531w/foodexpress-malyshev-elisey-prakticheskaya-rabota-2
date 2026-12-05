@@ -42,6 +42,11 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
+    IF order_row.status = 'доставлен' AND order_row.pay_status <> 'оплачен' THEN
+        RAISE EXCEPTION 'Доставленный заказ % должен иметь успешный платёж', p_order_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
     IF EXISTS (
         SELECT 1 FROM review r
         WHERE r.order_id = p_order_id AND (

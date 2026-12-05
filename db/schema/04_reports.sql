@@ -40,7 +40,7 @@ $$;
 
 CREATE VIEW how_much_money AS
 WITH RECURSIVE sales AS (
-    SELECT date_trunc('month', order_timestamp)::date AS month_start,
+    SELECT date_trunc('month', delivery_timestamp)::date AS month_start,
            sum(order_amount) AS no_commission, sum(total_amount) AS with_commission
     FROM "order" WHERE status = 'доставлен'
     GROUP BY 1

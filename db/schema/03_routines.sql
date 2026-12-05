@@ -100,8 +100,7 @@ BEGIN
                                ELSE earliest + (latest - earliest) *
                                    ((i - 1 + (j - 1) * value + 0.5) / (5.0 * value))::double precision END;
             delivery_time := CASE WHEN invoice_status = 'доставлен' THEN
-                least(order_time + interval '30 minutes', latest,
-                      date_trunc('month', order_time) + interval '1 month' - interval '1 microsecond')
+                least(order_time + interval '30 minutes', latest)
                 END;
             item_quantity := CASE WHEN j % 2 = 0 THEN 1.5 ELSE 1 END;
 
@@ -135,7 +134,7 @@ BEGIN
         FROM unnest(cohort_couriers) AS c(courier_id)
         CROSS JOIN generate_series(month_start - interval '5 months', month_start, interval '1 month') AS m(month_date)
         LEFT JOIN "order" o ON o.courier_id = c.courier_id AND o.status = 'доставлен'
-            AND o.order_timestamp >= m.month_date AND o.order_timestamp < m.month_date + interval '1 month'
+            AND o.delivery_timestamp >= m.month_date AND o.delivery_timestamp < m.month_date + interval '1 month'
         GROUP BY c.courier_id, m.month_date
     ), rates AS (
         SELECT *, lag(delivery_coefficient(deliveries), 1, 0.1::numeric)
@@ -151,7 +150,7 @@ BEGIN
         SELECT c.courier_id, count(o.order_id) AS total
         FROM unnest(cohort_couriers) AS c(courier_id)
         LEFT JOIN "order" o ON o.courier_id = c.courier_id AND o.status = 'доставлен'
-            AND o.order_timestamp >= month_start AND o.order_timestamp < month_start + interval '1 month'
+            AND o.delivery_timestamp >= month_start AND o.delivery_timestamp < month_start + interval '1 month'
         GROUP BY c.courier_id
     )
     UPDATE courier c
@@ -191,8 +190,13 @@ BEGIN
         RAISE EXCEPTION 'Цена блюда должна быть неотрицательной' USING ERRCODE = 'check_violation';
     END IF;
 
-    INSERT INTO product (restaurant_id, product_category_id, product_name, price, rating, status, description, photo_url)
-    VALUES (p_restaurant_id, p_product_category_id, p_name, p_price, p_rating, p_status, p_description, p_photo_url);
+    IF p_rating NOT BETWEEN 0 AND 5 THEN
+        RAISE EXCEPTION 'Рейтинг блюда должен быть от 0 до 5' USING ERRCODE = 'check_violation';
+    END IF;
+
+    -- p_rating остаётся в контракте вызова. Рейтинг появляется с первым отзывом.
+    INSERT INTO product (restaurant_id, product_category_id, product_name, price, status, description, photo_url)
+    VALUES (p_restaurant_id, p_product_category_id, p_name, p_price, p_status, p_description, p_photo_url);
 END;
 $$;
 
@@ -206,8 +210,8 @@ LANGUAGE sql SET search_path = malyshev_food, pg_catalog AS $$
         SELECT o.courier_id, count(*) AS delivery_count, sum(o.commission) AS commission
         FROM "order" o CROSS JOIN period p
         WHERE o.status = 'доставлен'
-          AND o.order_timestamp >= p.month_start
-          AND o.order_timestamp < p.month_start + interval '1 month'
+          AND o.delivery_timestamp >= p.month_start
+          AND o.delivery_timestamp < p.month_start + interval '1 month'
         GROUP BY o.courier_id
     ), paid AS (
         INSERT INTO courier_pay (year, month, courier_id, amount, coefficient_used)
