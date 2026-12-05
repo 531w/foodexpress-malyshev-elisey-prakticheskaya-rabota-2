@@ -38,6 +38,11 @@ LANGUAGE sql VOLATILE SET search_path = malyshev_food, pg_catalog AS $$
     LEFT JOIN client c ON c.client_id = bc.client_id
 $$;
 
+CREATE VIEW review_with_client AS
+SELECT r.review_id, o.client_id, r.review_timestamp, r.entity_id, r.entity_type,
+       r.order_id, r.description, r.photo_url, r.rating
+FROM review r JOIN "order" o USING (order_id);
+
 CREATE VIEW how_much_money AS
 WITH RECURSIVE sales AS (
     SELECT date_trunc('month', delivery_timestamp)::date AS month_start,

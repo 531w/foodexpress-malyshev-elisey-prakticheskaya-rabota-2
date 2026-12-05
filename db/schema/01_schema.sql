@@ -118,6 +118,12 @@ CREATE TABLE "order" (
     CONSTRAINT order_client_address_fk FOREIGN KEY (client_id, address_id)
         REFERENCES client_address (client_id, address_id),
     CONSTRAINT order_total_minimum CHECK (total_amount >= 1000 AND total_amount < 'Infinity'::numeric),
+    CONSTRAINT order_created_in_calendar CHECK (
+        order_timestamp >= timestamp '0001-01-01' AND order_timestamp < timestamp '10000-01-01'
+    ),
+    CONSTRAINT order_delivered_in_calendar CHECK (
+        delivery_timestamp >= timestamp '0001-01-01' AND delivery_timestamp < timestamp '10000-01-01'
+    ),
     CONSTRAINT order_delivery_required CHECK (status <> 'доставлен' OR delivery_timestamp IS NOT NULL),
     CONSTRAINT order_delivery_after_creation CHECK (delivery_timestamp >= order_timestamp)
 );
@@ -148,7 +154,6 @@ WHERE status = 'успех';
 
 CREATE TABLE review (
     review_id uuid PRIMARY KEY DEFAULT exts.uuid_generate_v4(),
-    client_id uuid NOT NULL REFERENCES client,
     review_timestamp timestamp NOT NULL,
     entity_id uuid NOT NULL,
     entity_type review_entity_type NOT NULL,

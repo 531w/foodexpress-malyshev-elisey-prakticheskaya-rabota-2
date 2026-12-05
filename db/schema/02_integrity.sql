@@ -50,8 +50,7 @@ BEGIN
     IF EXISTS (
         SELECT 1 FROM review r
         WHERE r.order_id = p_order_id AND (
-            r.client_id <> order_row.client_id
-            OR (r.entity_type = 'ресторан' AND r.entity_id <> order_row.restaurant_id)
+            (r.entity_type = 'ресторан' AND r.entity_id <> order_row.restaurant_id)
             OR (r.entity_type = 'заказ' AND r.entity_id <> p_order_id)
             OR (r.entity_type = 'блюдо' AND NOT EXISTS (
                 SELECT 1 FROM order_structure os
@@ -143,19 +142,47 @@ CREATE TRIGGER sync_payment_status
 AFTER INSERT OR UPDATE OR DELETE ON payment
 FOR EACH ROW EXECUTE FUNCTION payment_status_change();
 
+CREATE FUNCTION derive_entity_rating() RETURNS trigger
+LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
+DECLARE
+    target_id uuid;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        NEW.rating := NULL;
+        RETURN NEW;
+    END IF;
+
+    IF TG_TABLE_NAME = 'product' THEN
+        target_id := NEW.product_id;
+    ELSE
+        target_id := NEW.restaurant_id;
+    END IF;
+
+    SELECT round(avg(r.rating), 2) INTO NEW.rating
+    FROM review r
+    WHERE r.entity_type = TG_ARGV[0]::review_entity_type AND r.entity_id = target_id;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER product_rating_derived
+BEFORE INSERT OR UPDATE OF rating ON product
+FOR EACH ROW EXECUTE FUNCTION derive_entity_rating('блюдо');
+
+CREATE TRIGGER restaurant_rating_derived
+BEFORE INSERT OR UPDATE OF rating ON restaurant
+FOR EACH ROW EXECUTE FUNCTION derive_entity_rating('ресторан');
+
 CREATE FUNCTION refresh_rating(p_type review_entity_type, p_id uuid) RETURNS void
 LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
 BEGIN
+    -- Lock before recalculating so concurrent reviews see earlier committed changes.
     IF p_type = 'блюдо' THEN
         PERFORM 1 FROM product WHERE product_id = p_id FOR NO KEY UPDATE;
-        UPDATE product
-        SET rating = (SELECT round(avg(rating), 2) FROM review WHERE entity_type = p_type AND entity_id = p_id)
-        WHERE product_id = p_id;
+        UPDATE product SET rating = NULL WHERE product_id = p_id;
     ELSIF p_type = 'ресторан' THEN
         PERFORM 1 FROM restaurant WHERE restaurant_id = p_id FOR NO KEY UPDATE;
-        UPDATE restaurant
-        SET rating = (SELECT round(avg(rating), 2) FROM review WHERE entity_type = p_type AND entity_id = p_id)
-        WHERE restaurant_id = p_id;
+        UPDATE restaurant SET rating = NULL WHERE restaurant_id = p_id;
     END IF;
 END;
 $$;

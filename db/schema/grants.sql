@@ -13,6 +13,7 @@ $$;
 
 GRANT ALL ON SCHEMA malyshev_food TO inspector;
 GRANT USAGE ON SCHEMA exts, information_schema, pg_catalog TO inspector;
-GRANT ALL ON ALL TABLES IN SCHEMA malyshev_food TO inspector;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA malyshev_food TO inspector;
+REVOKE TRUNCATE ON ALL TABLES IN SCHEMA malyshev_food FROM inspector;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA malyshev_food TO inspector;
 GRANT EXECUTE ON ALL ROUTINES IN SCHEMA malyshev_food TO inspector;

@@ -6,6 +6,9 @@ BEGIN
     ASSERT current_user = 'inspector';
     ASSERT current_schema() = 'malyshev_food';
     ASSERT NOT EXISTS (SELECT FROM "order"), 'Restore the archive into a fresh test database';
+    ASSERT NOT has_table_privilege('payment', 'TRUNCATE');
+    ASSERT NOT has_table_privilege('order_structure', 'TRUNCATE');
+    ASSERT NOT has_table_privilege('review', 'TRUNCATE');
 END;
 $$;
 
@@ -116,6 +119,13 @@ BEGIN
     CALL add_product(rid, cid, 'Тестовое блюдо', 250, 4.5, 'доступно', 'Описание');
     ASSERT (SELECT count(*) = row_count_before + 1 FROM product);
     ASSERT EXISTS (SELECT FROM product WHERE product_name = 'Тестовое блюдо' AND rating IS NULL);
+    INSERT INTO product (product_name, product_category_id, restaurant_id, price, rating, status, description)
+    VALUES ('Прямая запись рейтинга', cid, rid, 250, 4, 'доступно', 'Проверка');
+    ASSERT (SELECT rating IS NULL FROM product WHERE product_name = 'Прямая запись рейтинга');
+    UPDATE restaurant SET rating = 0 WHERE restaurant_id = rid;
+    ASSERT (SELECT p.rating IS NOT DISTINCT FROM round(avg(r.rating), 2)
+            FROM restaurant p LEFT JOIN review r ON r.entity_type = 'ресторан' AND r.entity_id = p.restaurant_id
+            WHERE p.restaurant_id = rid GROUP BY p.rating);
     BEGIN
         CALL add_product(rid, cid, 'Ошибка', 250, 6, 'доступно', 'Тест');
         RAISE EXCEPTION 'Invalid rating was accepted';
@@ -147,13 +157,16 @@ BEGIN
     WHERE os.product_id <> target.product_id
       AND NOT EXISTS (SELECT 1 FROM review r WHERE r.entity_type = 'блюдо' AND r.entity_id = os.product_id)
     LIMIT 1;
-    INSERT INTO review (client_id, review_timestamp, entity_id, entity_type, order_id, description, rating)
-    VALUES (target.client_id, LOCALTIMESTAMP, target.product_id, 'блюдо', target.order_id, 'Тест', 4)
+    INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
+    VALUES (LOCALTIMESTAMP, target.product_id, 'блюдо', target.order_id, 'Тест', 4)
     RETURNING review_id INTO old_review;
     ASSERT (SELECT rating = 4 FROM product WHERE product_id = target.product_id);
+    UPDATE product SET rating = 0 WHERE product_id = target.product_id;
+    ASSERT (SELECT rating = 4 FROM product WHERE product_id = target.product_id);
+    ASSERT (SELECT client_id = target.client_id FROM review_with_client WHERE review_id = old_review);
     UPDATE review SET rating = 5 WHERE review_id = old_review;
     ASSERT (SELECT rating = 5 FROM product WHERE product_id = target.product_id);
-    UPDATE review SET client_id = another.client_id, order_id = another.order_id, entity_id = another.product_id
+    UPDATE review SET order_id = another.order_id, entity_id = another.product_id
     WHERE review_id = old_review;
     ASSERT (SELECT rating IS NULL FROM product WHERE product_id = target.product_id);
     ASSERT (SELECT rating = 5 FROM product WHERE product_id = another.product_id);
@@ -161,8 +174,8 @@ BEGIN
     ASSERT (SELECT rating IS NULL FROM product WHERE product_id = another.product_id);
 
     BEGIN
-        INSERT INTO review (client_id, review_timestamp, entity_id, entity_type, order_id, description, rating)
-        VALUES (another.client_id, LOCALTIMESTAMP, target.product_id, 'блюдо', another.order_id, 'Чужое блюдо', 4);
+        INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
+        VALUES (LOCALTIMESTAMP, target.product_id, 'блюдо', another.order_id, 'Чужое блюдо', 4);
         SET CONSTRAINTS ALL IMMEDIATE;
         RAISE EXCEPTION 'Invalid review accepted';
     EXCEPTION WHEN check_violation THEN NULL;
@@ -251,6 +264,22 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL;
     END;
 
+    BEGIN
+        TRUNCATE payment;
+        RAISE EXCEPTION 'Direct truncation was allowed';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+    BEGIN
+        UPDATE "order" SET delivery_timestamp = 'infinity' WHERE order_id = selected_order.order_id;
+        RAISE EXCEPTION 'Infinite delivery timestamp was accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        UPDATE "order" SET order_timestamp = '-infinity' WHERE order_id = selected_order.order_id;
+        RAISE EXCEPTION 'Infinite order timestamp was accepted';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+
     -- Roll back the cross-month fixture before the repeat-generation check.
     BEGIN
         UPDATE "order" SET status = 'готовится' WHERE status = 'доставлен';
@@ -295,7 +324,7 @@ BEGIN
         RAISE SQLSTATE 'Z0001' USING MESSAGE = 'Dispose of cross-month fixture';
     EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
     END;
-    RAISE NOTICE 'Regression checks: delivered order requires payment, invalid salary year rejected, completion month and 151-delivery tier checked';
+    RAISE NOTICE 'Regression checks: payment, truncate privileges, finite dates, completion month and 151-delivery tier checked';
 END;
 $$;
 

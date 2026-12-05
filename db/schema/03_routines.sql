@@ -121,8 +121,8 @@ BEGIN
             review_kind := review_types[1 + (i + j - 2) % cardinality(review_types)];
             review_target := CASE review_kind WHEN 'блюдо' THEN product_key
                                  WHEN 'ресторан' THEN restaurant_key ELSE order_key END;
-            INSERT INTO review (client_id, review_timestamp, entity_id, entity_type, order_id, description, rating)
-            VALUES (client_key, coalesce(delivery_time, order_time), review_target, review_kind, order_key,
+            INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
+            VALUES (coalesce(delivery_time, order_time), review_target, review_kind, order_key,
                     'Тестовый отзыв', 1 + floor(random() * 5));
         END LOOP;
     END LOOP;
@@ -162,8 +162,14 @@ $$;
 
 CREATE PROCEDURE erase_test_data()
 LANGUAGE sql SET search_path = malyshev_food, pg_catalog AS $$
-    TRUNCATE review, payment, order_structure, "order", product, product_category,
-             courier_pay, courier, restaurant, client_address, client, address
+    DELETE FROM "order";
+    DELETE FROM product;
+    DELETE FROM product_category;
+    DELETE FROM courier_pay;
+    DELETE FROM courier;
+    DELETE FROM restaurant;
+    DELETE FROM client;
+    DELETE FROM address;
 $$;
 
 CREATE PROCEDURE add_product(
