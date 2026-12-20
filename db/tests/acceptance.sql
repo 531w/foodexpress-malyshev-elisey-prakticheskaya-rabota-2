@@ -259,6 +259,30 @@ BEGIN
 END;
 $$;
 
+SAVEPOINT pay_limits;
+DO $$
+DECLARE
+    sample courier_pay%ROWTYPE;
+    bad_amount numeric;
+BEGIN
+    SELECT * INTO STRICT sample FROM courier_pay LIMIT 1;
+    UPDATE courier_pay SET amount = 0
+    WHERE (year, month, courier_id) = (sample.year, sample.month, sample.courier_id);
+    UPDATE courier_pay SET amount = 300000
+    WHERE (year, month, courier_id) = (sample.year, sample.month, sample.courier_id);
+    FOREACH bad_amount IN ARRAY ARRAY[-0.01, 300000.01] LOOP
+        BEGIN
+            UPDATE courier_pay SET amount = bad_amount
+            WHERE (year, month, courier_id) = (sample.year, sample.month, sample.courier_id);
+            RAISE EXCEPTION 'Принята выплата за пределами диапазона %', bad_amount;
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+END;
+$$;
+ROLLBACK TO SAVEPOINT pay_limits;
+RELEASE SAVEPOINT pay_limits;
+
 SAVEPOINT ratings;
 DO $$
 DECLARE

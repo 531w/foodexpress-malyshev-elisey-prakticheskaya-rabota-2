@@ -80,7 +80,7 @@ CREATE TABLE courier_pay (
     PRIMARY KEY (year, month, courier_id),
     CONSTRAINT courier_pay_year_range CHECK (year BETWEEN 1 AND 9999),
     CONSTRAINT courier_pay_month_range CHECK (month BETWEEN 1 AND 12),
-    CONSTRAINT courier_pay_amount_nonnegative CHECK (amount >= 0 AND amount < 'Infinity'::numeric),
+    CONSTRAINT courier_pay_amount_check CHECK (amount BETWEEN 0 AND 300000),
     CONSTRAINT courier_pay_coefficient_range CHECK (coefficient_used BETWEEN 0.1 AND 0.5)
 );
 
