@@ -23,6 +23,9 @@ DECLARE
     courier_key uuid;
     order_key uuid;
     buyer int;
+    address_index int;
+    pending_addresses int[];
+    remaining int := 4 * value;
     invoice_status order_status;
     order_time timestamp;
     delivery_time timestamp;
@@ -99,6 +102,7 @@ BEGIN
     -- Распределяем все клиентские адреса без повторов внутри партии.
     FOR i IN REVERSE (4*value)..1 LOOP
         k := 1 + floor(random()*i)::int;
+        pending_addresses[i] := i;
         locations[i] := address_pool[k];
         address_pool[k] := address_pool[i];
         INSERT INTO client_address VALUES (clients[1+(i-1)/4], locations[i]);
@@ -120,7 +124,17 @@ BEGIN
 
         -- Две доставки нужны для пяти разных отзывов даже при одном блюде в заказе.
         FOR j IN 1..5 LOOP
-            buyer := 1 + floor(random()*value)::int;
+            -- Первые четыре заказа каждого ресторана расходуют общий список
+            -- адресов без повторов. Для пятого подходит любой адрес партии.
+            IF j <= 4 THEN
+                k := 1 + floor(random()*remaining)::int;
+                address_index := pending_addresses[k];
+                pending_addresses[k] := pending_addresses[remaining];
+                remaining := remaining - 1;
+            ELSE
+                address_index := 1 + floor(random()*cardinality(locations))::int;
+            END IF;
+            buyer := 1 + (address_index-1)/4;
             invoice_status := CASE WHEN j <= 2 THEN order_states[4]
                                    ELSE order_states[1+floor(random()*cardinality(order_states))::int] END;
             courier_key := CASE WHEN invoice_status = 'в_доставке' OR (i=1 AND j=1)
@@ -148,7 +162,7 @@ BEGIN
 
             INSERT INTO "order" (courier_id, client_id, address_id, restaurant_id, order_timestamp,
                                  delivery_timestamp, order_amount, status, description)
-            VALUES (courier_key, clients[buyer], locations[4*(buyer-1)+1+floor(random()*4)::int],
+            VALUES (courier_key, clients[buyer], locations[address_index],
                     restaurant_key, order_time, delivery_time, subtotal, invoice_status, md5(random()::text))
             RETURNING order_id, total_amount INTO order_key, total;
             INSERT INTO order_structure (order_id, product_id, quantity, unit_price)

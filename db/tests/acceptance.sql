@@ -67,7 +67,29 @@ BEGIN
     ASSERT (SELECT count(*) = 10 AND count(DISTINCT login) = 10 AND count(DISTINCT phone_number) = 10
                    AND bool_and(password ~ '^[0-9a-f]{32}$') FROM client);
     ASSERT (SELECT count(*) = 50 FROM "order");
-    ASSERT (SELECT count(*) = 40 FROM client_address);
+    ASSERT (SELECT count(*) = 40 AND count(DISTINCT address_id) = 40 FROM client_address);
+    ASSERT NOT EXISTS (SELECT FROM restaurant JOIN client_address USING (address_id));
+    ASSERT NOT EXISTS (
+        SELECT client_id, address_id FROM client_address
+        EXCEPT SELECT client_id, address_id FROM "order"
+    ), 'Не все клиентские адреса использованы в заказах';
+    ASSERT NOT EXISTS (
+        SELECT FROM client WHERE login !~ '^[^@ ]+@[^@ ]+[.][^@ ]+$'
+    );
+    ASSERT NOT EXISTS (
+        SELECT FROM (SELECT phone_number FROM client UNION ALL SELECT phone_number FROM courier) phones
+        WHERE phone_number !~ '^[+]7[0-9]{10}$'
+    );
+    ASSERT NOT EXISTS (
+        SELECT FROM courier c LEFT JOIN "order" o ON o.courier_id = c.courier_id
+            AND o.status = 'доставлен'
+            AND o.delivery_timestamp >= date_trunc('month', CURRENT_DATE)
+        WHERE c.status <> 'уволен'
+        GROUP BY c.courier_id
+        HAVING c.coefficient <> CASE WHEN count(o.order_id) > 500 THEN 0.5
+                                     WHEN count(o.order_id) > 250 THEN 0.3
+                                     WHEN count(o.order_id) > 150 THEN 0.2 ELSE 0.1 END
+    );
     ASSERT (SELECT count(*) = 50 FROM address);
     ASSERT (SELECT count(*) = 50 FROM review);
     ASSERT (SELECT count(*) = 50 FROM payment);
