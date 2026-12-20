@@ -124,6 +124,8 @@ BEGIN
         WHERE o.total_amount < 1000 OR o.commission <> round(o.order_amount * 0.1, 2)
           OR o.total_amount <> o.order_amount + o.commission OR ca.client_id IS NULL
           OR o.delivery_timestamp < o.order_timestamp
+          OR o.delivery_timestamp > LOCALTIMESTAMP
+          OR date_trunc('month', o.delivery_timestamp) <> date_trunc('month', o.order_timestamp)
           OR o.order_timestamp NOT BETWEEN LOCALTIMESTAMP - interval '180 days' AND LOCALTIMESTAMP
           OR (o.delivery_timestamp IS NULL AND o.status = 'доставлен')
           OR o.pay_status <> 'оплачен'
@@ -136,6 +138,10 @@ BEGIN
     );
     ASSERT NOT EXISTS (
         SELECT 1 FROM payment p JOIN "order" o USING (order_id) WHERE p.amount <> o.total_amount
+    );
+    ASSERT NOT EXISTS (
+        SELECT FROM "order" o JOIN restaurant r USING (restaurant_id)
+        WHERE o.order_timestamp::time < r.work_start OR o.order_timestamp::time >= r.work_end
     );
     ASSERT NOT EXISTS (
         SELECT 1 FROM restaurant WHERE work_end <= work_start
@@ -544,6 +550,26 @@ SET CONSTRAINTS ALL IMMEDIATE;
 DO $$
 BEGIN
     ASSERT (SELECT count(*) = 5000 AND count(courier_id) = 5000 FROM "order");
+    ASSERT NOT EXISTS (
+        SELECT FROM "order" o JOIN restaurant r USING (restaurant_id)
+        WHERE o.order_timestamp::time < r.work_start OR o.order_timestamp::time >= r.work_end
+           OR o.order_timestamp > LOCALTIMESTAMP OR o.delivery_timestamp > LOCALTIMESTAMP
+           OR date_trunc('month', o.delivery_timestamp) <> date_trunc('month', o.order_timestamp)
+           OR (o.status = 'доставлен' AND (o.delivery_timestamp IS NULL OR
+               o.delivery_timestamp - o.order_timestamp NOT BETWEEN interval '20 minutes' AND interval '80 minutes'))
+    ), 'Время тестового заказа или доставки вне диапазона';
+
+    -- C.8 из шаблона преподавателя, без ограничения на первые 20 выплат.
+    ASSERT (SELECT count(*) = 6000 FROM courier_pay);
+    ASSERT NOT EXISTS (
+        SELECT FROM courier_pay cp
+        WHERE cp.amount <> round(cp.coefficient_used * coalesce((
+            SELECT sum(o.commission) FROM "order" o
+            WHERE o.courier_id = cp.courier_id AND o.status = 'доставлен'
+              AND extract(year FROM o.order_timestamp) = cp.year
+              AND extract(month FROM o.order_timestamp) = cp.month
+        ), 0), 2)
+    ), 'C.8: сумма выплаты не совпала с расчётом по дате оформления';
 END;
 $$;
 

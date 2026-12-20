@@ -28,6 +28,9 @@ DECLARE
     pending_addresses int[];
     remaining int := 4 * value;
     invoice_status order_status;
+    opening time;
+    closing time;
+    order_day date;
     order_time timestamp;
     delivery_time timestamp;
     subtotal numeric;
@@ -38,6 +41,7 @@ DECLARE
     month_start date := date_trunc('month', CURRENT_DATE)::date;
     earliest timestamp := greatest(month_start - interval '5 months', LOCALTIMESTAMP - interval '179 days');
     latest timestamp := LOCALTIMESTAMP;
+    first_day date := earliest::date + 7;
     order_states order_status[] := enum_range(NULL::order_status);
     courier_states courier_status[] := enum_range(NULL::courier_status);
     product_states product_status[] := enum_range(NULL::product_status);
@@ -111,6 +115,8 @@ BEGIN
 
     FOR i IN 1..value LOOP
         restaurant_key := restaurants[i];
+        SELECT work_start, work_end INTO STRICT opening, closing
+        FROM restaurant WHERE restaurant_id = restaurant_key;
         FOR j IN 1..5 LOOP
             price_value := round((250 + random()*1750)::numeric, 2);
             INSERT INTO product (product_name, product_category_id, restaurant_id, price, photo_url, status, description)
@@ -138,11 +144,16 @@ BEGIN
             buyer := 1 + (address_index-1)/4;
             invoice_status := CASE WHEN j <= 2 THEN order_states[4]
                                    ELSE order_states[1+floor(random()*cardinality(order_states))::int] END;
-            order_time := earliest + interval '7 days' +
-                (latest - earliest - interval '7 days') *
-                CASE WHEN j=1 THEN random()*0.4 WHEN j=2 THEN 0.6+random()*0.4 ELSE random() END;
-            delivery_time := CASE WHEN invoice_status = 'доставлен'
-                                  THEN least(latest, order_time + interval '20 minutes' + random()*interval '1 hour') END;
+            -- Берём завершённый день после найма курьеров. Две обязательные
+            -- доставки распределяем по разным частям шестимесячного периода.
+            order_day := first_day + floor((CURRENT_DATE - first_day) *
+                CASE WHEN j = 1 THEN random()*0.4
+                     WHEN j = 2 THEN 0.6 + random()*0.4 ELSE random() END)::int;
+            -- До закрытия оставляем время на самую длинную доставку.
+            order_time := order_day + opening
+                          + random() * (closing - opening - interval '80 minutes');
+            delivery_time := CASE WHEN invoice_status = 'доставлен' THEN
+                order_time + interval '20 minutes' + random()*interval '60 minutes' END;
 
             -- В этой партии дата увольнения всегда CURRENT_DATE.
             -- Первую доставку закрепляем за действующим курьером.
