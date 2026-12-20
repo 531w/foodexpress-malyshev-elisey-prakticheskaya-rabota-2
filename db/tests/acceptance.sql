@@ -33,6 +33,20 @@ WHERE schemaname = 'malyshev_food' AND has_table_privilege(quote_ident(schemanam
   AND has_table_privilege(quote_ident(schemaname) || '.' || quote_ident(tablename), 'DELETE');
 
 SELECT count(*) AS orders_before_generation FROM "order";
+SAVEPOINT small_batch;
+CALL insert_test_data(1);
+CALL insert_test_data(1);
+SET CONSTRAINTS ALL IMMEDIATE;
+DO $$
+BEGIN
+    ASSERT (SELECT count(*) = 2 FROM courier WHERE status <> 'уволен');
+    ASSERT (SELECT count(*) = 10 FROM payment);
+    ASSERT (SELECT count(*) = 12 FROM courier_pay);
+END;
+$$;
+ROLLBACK TO SAVEPOINT small_batch;
+RELEASE SAVEPOINT small_batch;
+
 CALL insert_test_data(10);
 
 SELECT (SELECT count(*) FROM client) AS clients,
@@ -54,6 +68,17 @@ BEGIN
                    AND bool_and(password ~ '^[0-9a-f]{32}$') FROM client);
     ASSERT (SELECT count(*) = 50 FROM "order");
     ASSERT (SELECT count(*) = 40 FROM client_address);
+    ASSERT (SELECT count(*) = 50 FROM address);
+    ASSERT (SELECT count(*) = 50 FROM review);
+    ASSERT (SELECT count(*) = 50 FROM payment);
+    ASSERT (SELECT count(*) = 50 FROM product);
+    ASSERT (SELECT count(*) = 10 FROM product_category);
+    ASSERT (SELECT count(*) = 10 FROM restaurant);
+    ASSERT (SELECT count(*) = 10 FROM courier);
+    ASSERT NOT EXISTS (SELECT order_id FROM order_structure GROUP BY order_id HAVING count(*) > 5);
+    ASSERT NOT EXISTS (SELECT FROM review r JOIN "order" o USING (order_id)
+                       WHERE o.status <> 'доставлен' OR r.review_timestamp < o.delivery_timestamp
+                          OR r.review_timestamp > LOCALTIMESTAMP);
     ASSERT (SELECT count(*) = 60 FROM courier_pay);
     ASSERT (SELECT count(*) > 0 FROM courier WHERE status <> 'уволен');
     ASSERT NOT EXISTS (
@@ -148,13 +173,24 @@ BEGIN
     EXCEPTION WHEN check_violation THEN NULL;
     END;
 
-    SELECT o.order_id, o.client_id, os.product_id INTO target
+    BEGIN
+        CALL add_product(rid, cid, 'Цена вне диапазона', 8000000, NULL, 'доступно', 'Тест');
+        RAISE EXCEPTION 'Цена принята';
+    EXCEPTION WHEN numeric_value_out_of_range THEN NULL;
+    END;
+    BEGIN
+        UPDATE courier_pay SET amount = 1000000;
+        RAISE EXCEPTION 'Миллионная выплата принята';
+    EXCEPTION WHEN numeric_value_out_of_range THEN NULL;
+    END;
+
+    SELECT o.order_id, o.client_id, os.product_id, o.restaurant_id INTO STRICT target
     FROM "order" o JOIN order_structure os USING (order_id)
     WHERE NOT EXISTS (SELECT 1 FROM review r WHERE r.entity_type = 'блюдо' AND r.entity_id = os.product_id)
     LIMIT 1;
-    SELECT o.order_id, o.client_id, os.product_id INTO another
+    SELECT o.order_id, o.client_id, os.product_id INTO STRICT another
     FROM "order" o JOIN order_structure os USING (order_id)
-    WHERE os.product_id <> target.product_id
+    WHERE o.restaurant_id <> target.restaurant_id
       AND NOT EXISTS (SELECT 1 FROM review r WHERE r.entity_type = 'блюдо' AND r.entity_id = os.product_id)
     LIMIT 1;
     INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
@@ -222,6 +258,65 @@ BEGIN
     RAISE NOTICE 'E/F: repeated payroll and financial formulas checked';
 END;
 $$;
+
+SAVEPOINT ratings;
+DO $$
+DECLARE
+    dish uuid;
+    shop uuid;
+    orders uuid[];
+BEGIN
+    SELECT product_id, restaurant_id INTO STRICT dish, shop FROM product LIMIT 1;
+    SELECT array_agg(order_id) INTO orders FROM "order" WHERE restaurant_id = shop;
+    DELETE FROM review WHERE entity_id IN (dish, shop);
+    INSERT INTO order_structure (order_id, product_id, quantity, unit_price)
+    SELECT id, dish, 1, 0 FROM unnest(orders[1:3]) id
+    ON CONFLICT DO NOTHING;
+    INSERT INTO review (review_timestamp, entity_type, entity_id, order_id, description, rating)
+    SELECT LOCALTIMESTAMP, 'блюдо', dish, orders[n], 'Оценка', n+2 FROM generate_series(1,3) n;
+    ASSERT (SELECT rating = 4 FROM product WHERE product_id = dish);
+    DELETE FROM review WHERE entity_id = dish AND rating = 3;
+    ASSERT (SELECT rating = 4.5 FROM product WHERE product_id = dish);
+    UPDATE review SET entity_type = 'ресторан', entity_id = shop WHERE entity_id = dish;
+    ASSERT (SELECT rating IS NULL FROM product WHERE product_id = dish);
+    ASSERT (SELECT rating = 4.5 FROM restaurant WHERE restaurant_id = shop);
+    DELETE FROM review WHERE entity_id = shop;
+    ASSERT (SELECT rating IS NULL FROM restaurant WHERE restaurant_id = shop);
+    SET CONSTRAINTS ALL IMMEDIATE;
+END;
+$$;
+ROLLBACK TO SAVEPOINT ratings;
+RELEASE SAVEPOINT ratings;
+
+SAVEPOINT checkout;
+DO $$
+DECLARE
+    source_order "order"%ROWTYPE;
+    new_id uuid;
+BEGIN
+    SELECT * INTO STRICT source_order FROM "order" LIMIT 1;
+    INSERT INTO "order" (client_id, address_id, restaurant_id, order_amount)
+    VALUES (source_order.client_id, source_order.address_id, source_order.restaurant_id, source_order.order_amount)
+    RETURNING order_id INTO new_id;
+    INSERT INTO order_structure
+    SELECT new_id, product_id, quantity, unit_price FROM order_structure WHERE order_id = source_order.order_id;
+    SET CONSTRAINTS ALL IMMEDIATE;
+    ASSERT (SELECT courier_id IS NULL AND pay_status = 'ожидает' FROM "order" WHERE order_id = new_id);
+    BEGIN
+        UPDATE "order" SET status = 'в_доставке' WHERE order_id = new_id;
+        RAISE EXCEPTION 'Нет курьера';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO payment (order_id, payment_type, amount, transaction_id, transaction_timestamp, status)
+    VALUES (new_id, 'карта', source_order.total_amount, 'first', LOCALTIMESTAMP, 'ошибка');
+    ASSERT (SELECT pay_status = 'ошибка' FROM "order" WHERE order_id = new_id);
+    INSERT INTO payment (order_id, payment_type, amount, transaction_id, transaction_timestamp, status)
+    VALUES (new_id, 'карта', source_order.total_amount, 'retry', LOCALTIMESTAMP, 'успех');
+    ASSERT (SELECT pay_status = 'оплачен' FROM "order" WHERE order_id = new_id);
+END;
+$$;
+ROLLBACK TO SAVEPOINT checkout;
+RELEASE SAVEPOINT checkout;
 
 SAVEPOINT report_gap;
 WITH deliveries AS (

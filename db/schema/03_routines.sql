@@ -1,39 +1,38 @@
 SET search_path = malyshev_food, exts, pg_catalog;
-
 CREATE SEQUENCE test_data_number;
-
-CREATE FUNCTION delivery_coefficient(p_deliveries bigint) RETURNS numeric
-LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $$
-    SELECT CASE WHEN p_deliveries <= 150 THEN 0.1
-                WHEN p_deliveries <= 250 THEN 0.2
-                WHEN p_deliveries <= 500 THEN 0.3
-                ELSE 0.5 END
-$$;
 
 CREATE PROCEDURE insert_test_data(value int)
 LANGUAGE plpgsql SET search_path = malyshev_food, exts, pg_catalog AS $$
 DECLARE
-    cohort_couriers uuid[] := ARRAY[]::uuid[];
-    client_key uuid;
-    courier_key uuid;
-    restaurant_key uuid;
-    category_key uuid;
-    location_key uuid;
-    client_locations uuid[];
-    product_key uuid;
-    order_key uuid;
+    clients uuid[];
+    locations uuid[];
+    address_pool uuid[];
+    categories uuid[];
+    restaurants uuid[];
+    cohort_couriers uuid[];
+    active_couriers uuid[];
+    dishes uuid[];
+    prices numeric[];
+    choices int[];
+    k int;
+    quantities numeric[];
     test_no bigint;
-    product_price numeric(12,2);
-    item_quantity numeric(12,3);
-    total numeric(14,2);
+    key_id uuid;
+    worker_status courier_status;
+    restaurant_key uuid;
+    courier_key uuid;
+    order_key uuid;
+    buyer int;
+    invoice_status order_status;
     order_time timestamp;
     delivery_time timestamp;
-    invoice_status order_status;
-    worker_status courier_status;
+    subtotal numeric;
+    total numeric;
+    price_value numeric;
     review_kind review_entity_type;
     review_target uuid;
     month_start date := date_trunc('month', CURRENT_DATE)::date;
-    earliest timestamp := greatest(month_start - interval '5 months', LOCALTIMESTAMP - interval '180 days');
+    earliest timestamp := greatest(month_start - interval '5 months', LOCALTIMESTAMP - interval '179 days');
     latest timestamp := LOCALTIMESTAMP;
     order_states order_status[] := enum_range(NULL::order_status);
     courier_states courier_status[] := enum_range(NULL::courier_status);
@@ -50,83 +49,128 @@ BEGIN
 
     FOR i IN 1..value LOOP
         test_no := nextval('test_data_number');
-        client_locations := ARRAY[]::uuid[];
-
         INSERT INTO client (login, password, phone_number)
-        VALUES ('client_' || test_no, md5(random()::text), '+700' || lpad(test_no::text, greatest(8, length(test_no::text)), '0'))
-        RETURNING client_id INTO client_key;
+        VALUES (left(md5(random()::text), 1 + floor(random()*20)::int) || '.' || test_no || '@example.test',
+                md5(random()::text), '+70' || lpad(test_no::text, 9, '0'))
+        RETURNING client_id INTO key_id;
+        clients[i] := key_id;
 
-        worker_status := CASE WHEN i = 1 THEN courier_states[1]
-                              WHEN i % 5 = 0 THEN courier_states[4]
-                              ELSE courier_states[1 + i % 3] END;
-        INSERT INTO courier (fio, phone_number, status, hire_date, dismissal_date)
-        VALUES ('Курьер ' || test_no, '+701' || lpad(test_no::text, greatest(8, length(test_no::text)), '0'), worker_status,
-                earliest::date, CASE WHEN worker_status = 'уволен' THEN CURRENT_DATE END)
-        RETURNING courier_id INTO courier_key;
-        cohort_couriers := array_append(cohort_couriers, courier_key);
-
-        INSERT INTO address (street, house_number)
-        VALUES ('Ресторанная ' || test_no, '1')
-        RETURNING address_id INTO location_key;
-
-        INSERT INTO restaurant (restaurant_name, address_id, description, work_start, work_end, company_details, status)
-        VALUES ('Ресторан ' || test_no, location_key, 'Тестовый ресторан', '08:00', '23:00',
-                'Тестовые реквизиты ' || test_no, restaurant_states[1 + (i % 7 = 0)::int])
-        RETURNING restaurant_id INTO restaurant_key;
-
-        FOR j IN 1..4 LOOP
-            INSERT INTO address (street, house_number, apartment_office)
-            VALUES ('Клиентская ' || test_no, j::text, CASE WHEN j % 2 = 0 THEN j::text END)
-            RETURNING address_id INTO location_key;
-            client_locations := array_append(client_locations, location_key);
-
-            INSERT INTO client_address (client_id, address_id) VALUES (client_key, location_key);
-        END LOOP;
+        worker_status := courier_states[1 + floor(random() * CASE WHEN i = 1 THEN 3 ELSE 4 END)::int];
+        INSERT INTO courier (surname, first_name, patronymic, phone_number, status, hire_date, dismissal_date)
+        VALUES ((ARRAY['Морозов','Никитин','Белов','Зайцев'])[1+floor(random()*4)::int],
+                (ARRAY['Иван','Семён','Борис','Алексей'])[1+floor(random()*4)::int],
+                (ARRAY['Андреевич','Иванович','Сергеевич',NULL])[1+floor(random()*4)::int],
+                '+71' || lpad(test_no::text, 9, '0'), worker_status,
+                earliest::date + floor(random()*7)::int,
+                CASE WHEN worker_status = 'уволен' THEN CURRENT_DATE END)
+        RETURNING courier_id INTO key_id;
+        cohort_couriers[i] := key_id;
+        IF worker_status <> 'уволен' THEN
+            active_couriers := array_append(active_couriers, key_id);
+        END IF;
 
         INSERT INTO product_category (product_category_name)
-        VALUES ('Категория ' || test_no)
-        RETURNING product_category_id INTO category_key;
+        VALUES ('Категория ' || left(md5(random()::text), 1+floor(random()*15)::int))
+        RETURNING product_category_id INTO key_id;
+        categories[i] := key_id;
 
-        FOR j IN 1..5 LOOP
-            product_price := 1000 + floor(random() * 2001);
-            INSERT INTO product (product_name, product_category_id, restaurant_id, price, photo_url, status, description)
-            VALUES ('Блюдо ' || test_no || '-' || j, category_key, restaurant_key, product_price,
-                    CASE WHEN j % 2 = 0 THEN 'https://example.test/food/' || test_no || '/' || j END,
-                    product_states[1 + (j - 1) % 3], 'Тестовое блюдо')
-            RETURNING product_id INTO product_key;
-
-            invoice_status := order_states[1 + (i + j - 2) % cardinality(order_states)];
-            order_time := CASE WHEN invoice_status = 'доставлен' AND i = 1 THEN latest
-                               ELSE earliest + (latest - earliest) *
-                                   ((i - 1 + (j - 1) * value + 0.5) / (5.0 * value))::double precision END;
-            delivery_time := CASE WHEN invoice_status = 'доставлен' THEN
-                least(order_time + interval '30 minutes', latest)
-                END;
-            item_quantity := CASE WHEN j % 2 = 0 THEN 1.5 ELSE 1 END;
-
-            INSERT INTO "order" (courier_id, client_id, address_id, restaurant_id, order_timestamp,
-                                 delivery_timestamp, order_amount, status, description)
-            VALUES (courier_key, client_key, client_locations[1 + (j - 1) % 4], restaurant_key,
-                    order_time, delivery_time, round(product_price * item_quantity, 2),
-                    invoice_status, 'Тестовый заказ')
-            RETURNING order_id, total_amount INTO order_key, total;
-
-            INSERT INTO order_structure (order_id, product_id, quantity, unit_price)
-            VALUES (order_key, product_key, item_quantity, product_price);
-
-            INSERT INTO payment (order_id, payment_type, amount, transaction_id, transaction_timestamp, status)
-            VALUES (order_key, payment_types[1 + (j - 1) % cardinality(payment_types)], total,
-                    'test-' || order_key, order_time, payment_states[1]);
-
-            review_kind := review_types[1 + (i + j - 2) % cardinality(review_types)];
-            review_target := CASE review_kind WHEN 'блюдо' THEN product_key
-                                 WHEN 'ресторан' THEN restaurant_key ELSE order_key END;
-            INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
-            VALUES (coalesce(delivery_time, order_time), review_target, review_kind, order_key,
-                    'Тестовый отзыв', 1 + floor(random() * 5));
+        FOR j IN 0..4 LOOP
+            INSERT INTO address (street, house_number, apartment_office)
+            VALUES ('Улица ' || test_no || '-' || j, (1+floor(random()*200))::text,
+                    CASE WHEN j > 0 AND random() < 0.8 THEN (1+floor(random()*300))::text END)
+            RETURNING address_id INTO key_id;
+            IF j = 0 THEN
+                INSERT INTO restaurant (restaurant_name, address_id, description, work_start, work_end,
+                                        inn, ogrn, settlement_account, status)
+                VALUES ('Кафе ' || test_no, key_id, md5(random()::text),
+                        time '06:00' + random()*interval '4 hours',
+                        time '19:00' + random()*interval '4 hours',
+                        '7' || lpad(test_no::text,9,'0'), '1027' || lpad(test_no::text,9,'0'),
+                        '40702' || lpad(test_no::text,15,'0'),
+                        restaurant_states[1+floor(random()*2)::int])
+                RETURNING restaurant_id INTO restaurant_key;
+                restaurants[i] := restaurant_key;
+            ELSE
+                address_pool[4*(i-1)+j] := key_id;
+            END IF;
         END LOOP;
     END LOOP;
 
+    -- Распределяем все клиентские адреса без повторов внутри партии.
+    FOR i IN REVERSE (4*value)..1 LOOP
+        k := 1 + floor(random()*i)::int;
+        locations[i] := address_pool[k];
+        address_pool[k] := address_pool[i];
+        INSERT INTO client_address VALUES (clients[1+(i-1)/4], locations[i]);
+    END LOOP;
+
+    FOR i IN 1..value LOOP
+        restaurant_key := restaurants[i];
+        FOR j IN 1..5 LOOP
+            price_value := round((250 + random()*1750)::numeric, 2);
+            INSERT INTO product (product_name, product_category_id, restaurant_id, price, photo_url, status, description)
+            VALUES ((ARRAY['Суп','Салат','Паста','Пицца','Десерт'])[j] || ' ' || i,
+                    categories[1+floor(random()*value)::int], restaurant_key, price_value,
+                    CASE WHEN random() < 0.5 THEN 'https://example.test/' || md5(random()::text) END,
+                    product_states[1+floor(random()*3)::int], md5(random()::text))
+            RETURNING product_id INTO key_id;
+            dishes[j] := key_id;
+            prices[j] := price_value;
+        END LOOP;
+
+        -- Две доставки нужны для пяти разных отзывов даже при одном блюде в заказе.
+        FOR j IN 1..5 LOOP
+            buyer := 1 + floor(random()*value)::int;
+            invoice_status := CASE WHEN j <= 2 THEN order_states[4]
+                                   ELSE order_states[1+floor(random()*cardinality(order_states))::int] END;
+            courier_key := CASE WHEN invoice_status = 'в_доставке' OR (i=1 AND j=1)
+                                THEN active_couriers[1+floor(random()*cardinality(active_couriers))::int]
+                                WHEN invoice_status = 'доставлен'
+                                THEN cohort_couriers[1+floor(random()*value)::int] END;
+            order_time := earliest + interval '7 days' +
+                (latest - earliest - interval '7 days') *
+                CASE WHEN j=1 THEN random()*0.4 WHEN j=2 THEN 0.6+random()*0.4 ELSE random() END;
+            delivery_time := CASE WHEN invoice_status = 'доставлен'
+                                  THEN least(latest, order_time + interval '20 minutes' + random()*interval '1 hour') END;
+
+            -- Выбор без возвращения из пяти позиций меню, без сканирования product.
+            SELECT array_agg(n ORDER BY random()) INTO choices FROM generate_series(1,5) n;
+            choices := choices[1:1+floor(random()*5)::int];
+            subtotal := 0;
+            FOREACH k IN ARRAY choices LOOP
+                quantities[k] := (1 + floor(random()*4)::int) / 2.0;
+                subtotal := subtotal + prices[k]*quantities[k];
+            END LOOP;
+            IF subtotal < 1000 THEN
+                quantities[choices[1]] := quantities[choices[1]] + ceil((1000-subtotal)/prices[choices[1]]);
+                SELECT sum(prices[n]*quantities[n]) INTO subtotal FROM unnest(choices) n;
+            END IF;
+
+            INSERT INTO "order" (courier_id, client_id, address_id, restaurant_id, order_timestamp,
+                                 delivery_timestamp, order_amount, status, description)
+            VALUES (courier_key, clients[buyer], locations[4*(buyer-1)+1+floor(random()*4)::int],
+                    restaurant_key, order_time, delivery_time, subtotal, invoice_status, md5(random()::text))
+            RETURNING order_id, total_amount INTO order_key, total;
+            INSERT INTO order_structure (order_id, product_id, quantity, unit_price)
+            SELECT order_key, dishes[n], quantities[n], prices[n] FROM unnest(choices) n;
+
+            INSERT INTO payment (order_id, payment_type, amount, transaction_id, transaction_timestamp, status)
+            VALUES (order_key, payment_types[1+floor(random()*cardinality(payment_types))::int], total,
+                    'test-' || order_key, order_time, payment_states[1]);
+
+            IF j <= 2 THEN
+                FOR review_kind IN SELECT kind FROM unnest(review_types) kind ORDER BY random() LIMIT (4-j)
+                LOOP
+                    review_target := CASE review_kind WHEN 'блюдо' THEN dishes[choices[1]]
+                                     WHEN 'ресторан' THEN restaurant_key ELSE order_key END;
+                    INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, photo_url, rating)
+                    VALUES (delivery_time + random()*(latest-delivery_time), review_target, review_kind, order_key,
+                            md5(random()::text), CASE WHEN random()<0.5 THEN 'https://example.test/' || md5(random()::text) END,
+                            1+floor(random()*5));
+                END LOOP;
+            END IF;
+        END LOOP;
+    END LOOP;
     -- Каждая партия имеет своих курьеров. Предыдущие выплаты остаются действительными.
     WITH monthly AS (
         SELECT c.courier_id, m.month_date,
@@ -137,7 +181,9 @@ BEGIN
             AND o.delivery_timestamp >= m.month_date AND o.delivery_timestamp < m.month_date + interval '1 month'
         GROUP BY c.courier_id, m.month_date
     ), rates AS (
-        SELECT *, lag(delivery_coefficient(deliveries), 1, 0.1::numeric)
+        SELECT *, lag(CASE WHEN deliveries <= 150 THEN 0.1
+                           WHEN deliveries <= 250 THEN 0.2
+                           WHEN deliveries <= 500 THEN 0.3 ELSE 0.5 END, 1, 0.1::numeric)
                       OVER (PARTITION BY courier_id ORDER BY month_date) AS rate
         FROM monthly
     )
@@ -154,7 +200,9 @@ BEGIN
         GROUP BY c.courier_id
     )
     UPDATE courier c
-    SET coefficient = delivery_coefficient(d.total)
+    SET coefficient = CASE WHEN d.total <= 150 THEN 0.1
+                           WHEN d.total <= 250 THEN 0.2
+                           WHEN d.total <= 500 THEN 0.3 ELSE 0.5 END
     FROM deliveries d
     WHERE c.courier_id = d.courier_id AND c.status <> 'уволен';
 END;
@@ -182,59 +230,40 @@ CREATE PROCEDURE add_product(
     p_description text,
     p_photo_url text DEFAULT NULL
 )
-LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
-BEGIN
-    PERFORM 1 FROM restaurant WHERE restaurant_id = p_restaurant_id;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Ресторан % не найден', p_restaurant_id USING ERRCODE = 'foreign_key_violation';
-    END IF;
-    PERFORM 1 FROM product_category WHERE product_category_id = p_product_category_id;
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Категория % не найдена', p_product_category_id USING ERRCODE = 'foreign_key_violation';
-    END IF;
-    IF p_price < 0 THEN
-        RAISE EXCEPTION 'Цена блюда должна быть неотрицательной' USING ERRCODE = 'check_violation';
-    END IF;
-
-    IF p_rating NOT BETWEEN 0 AND 5 THEN
-        RAISE EXCEPTION 'Рейтинг блюда должен быть от 0 до 5' USING ERRCODE = 'check_violation';
-    END IF;
-
-    -- p_rating остаётся в контракте вызова. Рейтинг появляется с первым отзывом.
-    INSERT INTO product (restaurant_id, product_category_id, product_name, price, status, description, photo_url)
-    VALUES (p_restaurant_id, p_product_category_id, p_name, p_price, p_status, p_description, p_photo_url);
-END;
+LANGUAGE sql SET search_path = malyshev_food, pg_catalog AS $$
+    INSERT INTO product (restaurant_id, product_category_id, product_name, price, rating, status, description, photo_url)
+    VALUES (p_restaurant_id, p_product_category_id, p_name, p_price, p_rating, p_status, p_description, p_photo_url)
 $$;
 
 CREATE PROCEDURE courier_salary()
-LANGUAGE sql SET search_path = malyshev_food, pg_catalog AS $$
-    WITH period AS (
-        SELECT date_trunc('month', CURRENT_DATE)::date AS month_start,
-               extract(year FROM CURRENT_DATE)::int AS year,
-               extract(month FROM CURRENT_DATE)::int AS month
-    ), deliveries AS (
-        SELECT o.courier_id, count(*) AS delivery_count, sum(o.commission) AS commission
-        FROM "order" o CROSS JOIN period p
-        WHERE o.status = 'доставлен'
-          AND o.delivery_timestamp >= p.month_start
-          AND o.delivery_timestamp < p.month_start + interval '1 month'
-        GROUP BY o.courier_id
-    ), paid AS (
+LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
+DECLARE
+    month_start date := date_trunc('month', CURRENT_DATE);
+    next_month date := month_start + interval '1 month';
+    worker record;
+    next_rate numeric(2,1);
+BEGIN
+    FOR worker IN
+        SELECT c.courier_id, c.coefficient, c.status, count(o.order_id) AS deliveries,
+               coalesce(sum(o.commission),0) AS fees
+        FROM courier c
+        LEFT JOIN "order" o ON o.courier_id = c.courier_id AND o.status = 'доставлен'
+            AND o.delivery_timestamp >= month_start AND o.delivery_timestamp < next_month
+        WHERE c.hire_date < next_month AND (c.dismissal_date IS NULL OR c.dismissal_date >= month_start)
+        GROUP BY c.courier_id
+    LOOP
         INSERT INTO courier_pay (year, month, courier_id, amount, coefficient_used)
-        SELECT p.year, p.month, c.courier_id, round(coalesce(d.commission, 0) * c.coefficient, 2), c.coefficient
-        FROM courier c CROSS JOIN period p
-        LEFT JOIN deliveries d ON d.courier_id = c.courier_id
-        WHERE c.hire_date < p.month_start + interval '1 month'
-          AND (c.dismissal_date IS NULL OR c.dismissal_date >= p.month_start)
+        VALUES (extract(year FROM month_start), extract(month FROM month_start), worker.courier_id,
+                round(worker.fees * worker.coefficient, 2), worker.coefficient)
         ON CONFLICT (year, month, courier_id) DO UPDATE
-        SET amount = round(
-            coalesce((SELECT d.commission FROM deliveries d WHERE d.courier_id = excluded.courier_id), 0)
-            * courier_pay.coefficient_used, 2
-        )
-        RETURNING courier_id
-    )
-    UPDATE courier c
-    SET coefficient = delivery_coefficient(coalesce(d.delivery_count, 0))
-    FROM paid p LEFT JOIN deliveries d ON d.courier_id = p.courier_id
-    WHERE c.courier_id = p.courier_id AND c.status <> 'уволен'
+        SET amount = round(worker.fees * courier_pay.coefficient_used, 2);
+
+        IF worker.status <> 'уволен' THEN
+            next_rate := CASE WHEN worker.deliveries <= 150 THEN 0.1
+                              WHEN worker.deliveries <= 250 THEN 0.2
+                              WHEN worker.deliveries <= 500 THEN 0.3 ELSE 0.5 END;
+            UPDATE courier SET coefficient = next_rate WHERE courier_id = worker.courier_id;
+        END IF;
+    END LOOP;
+END;
 $$;

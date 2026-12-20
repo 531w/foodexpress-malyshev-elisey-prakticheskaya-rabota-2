@@ -147,6 +147,10 @@ LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
 DECLARE
     target_id uuid;
 BEGIN
+    -- Недопустимую оценку отклоняет CHECK самой таблицы.
+    IF NEW.rating NOT BETWEEN 0 AND 5 OR pg_trigger_depth() > 1 THEN
+        RETURN NEW;
+    END IF;
     IF TG_OP = 'INSERT' THEN
         NEW.rating := NULL;
         RETURN NEW;
@@ -173,34 +177,39 @@ CREATE TRIGGER restaurant_rating_derived
 BEFORE INSERT OR UPDATE OF rating ON restaurant
 FOR EACH ROW EXECUTE FUNCTION derive_entity_rating('ресторан');
 
-CREATE FUNCTION refresh_rating(p_type review_entity_type, p_id uuid) RETURNS void
-LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
-BEGIN
-    -- Lock before recalculating so concurrent reviews see earlier committed changes.
-    IF p_type = 'блюдо' THEN
-        PERFORM 1 FROM product WHERE product_id = p_id FOR NO KEY UPDATE;
-        UPDATE product SET rating = NULL WHERE product_id = p_id;
-    ELSIF p_type = 'ресторан' THEN
-        PERFORM 1 FROM restaurant WHERE restaurant_id = p_id FOR NO KEY UPDATE;
-        UPDATE restaurant SET rating = NULL WHERE restaurant_id = p_id;
-    END IF;
-END;
-$$;
-
 CREATE FUNCTION rating_change() RETURNS trigger
 LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
+DECLARE
+    target record;
+    new_rating numeric;
 BEGIN
-    IF TG_OP <> 'DELETE' THEN
-        PERFORM refresh_rating(NEW.entity_type, NEW.entity_id);
-    END IF;
-    IF TG_OP = 'DELETE' OR (TG_OP = 'UPDATE' AND
-        (OLD.entity_type, OLD.entity_id) IS DISTINCT FROM (NEW.entity_type, NEW.entity_id)) THEN
-        PERFORM refresh_rating(OLD.entity_type, OLD.entity_id);
-    END IF;
+    -- После переноса пересчитываем обе цели, при правке оценки только одну.
+    FOR target IN
+        SELECT DISTINCT kind, id
+        FROM (VALUES (OLD.entity_type, OLD.entity_id),
+                     (NEW.entity_type, NEW.entity_id)) AS affected(kind, id)
+        WHERE kind IN ('ресторан', 'блюдо')
+        ORDER BY kind, id
+    LOOP
+        IF target.kind = 'блюдо' THEN
+            PERFORM 1 FROM product WHERE product_id = target.id FOR NO KEY UPDATE;
+        ELSE
+            PERFORM 1 FROM restaurant WHERE restaurant_id = target.id FOR NO KEY UPDATE;
+        END IF;
+
+        SELECT round(avg(rating), 2) INTO new_rating
+        FROM review WHERE entity_type = target.kind AND entity_id = target.id;
+
+        IF target.kind = 'блюдо' THEN
+            UPDATE product SET rating = new_rating WHERE product_id = target.id;
+        ELSE
+            UPDATE restaurant SET rating = new_rating WHERE restaurant_id = target.id;
+        END IF;
+    END LOOP;
     RETURN NULL;
 END;
 $$;
 
-CREATE TRIGGER review_rating_change
+CREATE TRIGGER rating_change
 AFTER INSERT OR UPDATE OR DELETE ON review
 FOR EACH ROW EXECUTE FUNCTION rating_change();

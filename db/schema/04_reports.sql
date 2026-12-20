@@ -20,14 +20,22 @@ LANGUAGE sql VOLATILE SET search_path = malyshev_food, pg_catalog AS $$
         FROM delivered d JOIN order_structure os USING (order_id)
         GROUP BY d.restaurant_id, os.product_id
     ), best_products AS (
-        SELECT DISTINCT ON (pc.restaurant_id) pc.restaurant_id, pc.product_id
-        FROM product_counts pc ORDER BY pc.restaurant_id, pc.quantity DESC, random()
+        SELECT restaurant_id,
+               (array_agg(product_id))[1 + floor(random() * count(*))::int] AS product_id
+        FROM product_counts
+        JOIN (SELECT restaurant_id, max(quantity) AS quantity
+              FROM product_counts GROUP BY restaurant_id) leaders USING (restaurant_id, quantity)
+        GROUP BY restaurant_id
     ), client_counts AS (
         SELECT d.restaurant_id, d.client_id, count(*) AS visits
         FROM delivered d GROUP BY d.restaurant_id, d.client_id
     ), best_clients AS (
-        SELECT DISTINCT ON (cc.restaurant_id) cc.restaurant_id, cc.client_id
-        FROM client_counts cc ORDER BY cc.restaurant_id, cc.visits DESC, random()
+        SELECT restaurant_id,
+               (array_agg(client_id))[1 + floor(random() * count(*))::int] AS client_id
+        FROM client_counts
+        JOIN (SELECT restaurant_id, max(visits) AS visits
+              FROM client_counts GROUP BY restaurant_id) leaders USING (restaurant_id, visits)
+        GROUP BY restaurant_id
     )
     SELECT r.restaurant_name, p.product_name, coalesce(t.total, 0), t.average, c.login
     FROM restaurant r
