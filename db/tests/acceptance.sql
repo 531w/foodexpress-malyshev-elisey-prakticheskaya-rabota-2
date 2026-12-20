@@ -438,18 +438,24 @@ BEGIN
                 FROM how_much_money WHERE year_month = to_char(month_start, 'YYYY-MM'));
         ASSERT (SELECT count(*) = 1 FROM how_much_money);
 
+        -- 150 × 12 000 ₽ комиссии плюс одна доставка. По ставке 0,1 выплата
+        -- допустима, а ошибочное применение будущей ставки 0,2 превысит лимит.
+        DELETE FROM courier_pay WHERE courier_id = selected_order.courier_id
+          AND year = extract(year FROM month_start) AND month = extract(month FROM month_start);
         WITH extra_orders AS (
             INSERT INTO "order" (courier_id, client_id, address_id, restaurant_id, order_timestamp,
                                  delivery_timestamp, order_amount, status, description)
             SELECT selected_order.courier_id, selected_order.client_id, selected_order.address_id,
                    selected_order.restaurant_id, month_start, month_start + interval '1 minute',
-                   selected_order.order_amount, 'доставлен', 'Проверка порога зарплаты'
+                   120000, 'доставлен', 'Проверка порога зарплаты'
             FROM generate_series(1, 150)
             RETURNING order_id, total_amount
         ), items AS (
             INSERT INTO order_structure (order_id, product_id, quantity, unit_price)
-            SELECT o.order_id, i.product_id, i.quantity, i.unit_price
-            FROM extra_orders o CROSS JOIN order_structure i WHERE i.order_id = selected_order.order_id
+            SELECT o.order_id, i.product_id, 2, 60000
+            FROM extra_orders o CROSS JOIN (
+                SELECT product_id FROM order_structure WHERE order_id = selected_order.order_id LIMIT 1
+            ) i
         )
         INSERT INTO payment (order_id, payment_type, amount, transaction_id, transaction_timestamp, status)
         SELECT order_id, 'карта', total_amount, 'tier-' || order_id, month_start, 'успех'
@@ -458,7 +464,7 @@ BEGIN
         CALL courier_salary();
         CALL courier_salary();
         ASSERT (SELECT coefficient = 0.2 FROM courier WHERE courier_id = selected_order.courier_id);
-        ASSERT (SELECT amount = round(cp.coefficient_used * 151 * selected_order.commission, 2)
+        ASSERT (SELECT amount = round(0.1 * (150 * 12000 + selected_order.commission), 2)
                        AND coefficient_used = 0.1
                 FROM courier_pay cp WHERE cp.courier_id = selected_order.courier_id
                   AND cp.year = extract(year FROM month_start) AND cp.month = extract(month FROM month_start));

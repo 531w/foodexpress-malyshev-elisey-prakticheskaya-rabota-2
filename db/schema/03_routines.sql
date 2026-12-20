@@ -255,22 +255,32 @@ DECLARE
     month_start date := date_trunc('month', CURRENT_DATE);
     next_month date := month_start + interval '1 month';
     worker record;
+    current_rate courier_pay.coefficient_used%TYPE;
+    salary_amount courier_pay.amount%TYPE;
     next_rate numeric(2,1);
 BEGIN
     FOR worker IN
-        SELECT c.courier_id, c.coefficient, c.status, count(o.order_id) AS deliveries,
+        SELECT c.courier_id, c.coefficient, c.status, cp.coefficient_used,
+               count(o.order_id) AS deliveries,
                coalesce(sum(o.commission),0) AS fees
         FROM courier c
+        LEFT JOIN courier_pay cp ON cp.courier_id = c.courier_id
+            AND cp.year = extract(year FROM month_start)
+            AND cp.month = extract(month FROM month_start)
         LEFT JOIN "order" o ON o.courier_id = c.courier_id AND o.status = 'доставлен'
             AND o.delivery_timestamp >= month_start AND o.delivery_timestamp < next_month
         WHERE c.hire_date < next_month AND (c.dismissal_date IS NULL OR c.dismissal_date >= month_start)
-        GROUP BY c.courier_id
+        GROUP BY c.courier_id, cp.coefficient_used
     LOOP
+        -- При повторном запуске в courier уже хранится ставка следующего месяца.
+        current_rate := coalesce(worker.coefficient_used, worker.coefficient);
+        salary_amount := round(worker.fees * current_rate, 2);
+
         INSERT INTO courier_pay (year, month, courier_id, amount, coefficient_used)
         VALUES (extract(year FROM month_start), extract(month FROM month_start), worker.courier_id,
-                round(worker.fees * worker.coefficient, 2), worker.coefficient)
+                salary_amount, current_rate)
         ON CONFLICT (year, month, courier_id) DO UPDATE
-        SET amount = round(worker.fees * courier_pay.coefficient_used, 2);
+        SET amount = excluded.amount;
 
         IF worker.status <> 'уволен' THEN
             next_rate := CASE WHEN worker.deliveries <= 150 THEN 0.1
