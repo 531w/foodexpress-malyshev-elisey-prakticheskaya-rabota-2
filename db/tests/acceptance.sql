@@ -71,6 +71,17 @@ BEGIN
     ASSERT (SELECT count(*) = 10 AND count(DISTINCT login) = 10 AND count(DISTINCT phone_number) = 10
                    AND bool_and(password ~ '^[0-9a-f]{32}$') FROM client);
     ASSERT (SELECT count(*) = 50 FROM "order");
+    ASSERT NOT EXISTS (
+        SELECT FROM "order"
+        WHERE client_id IS NULL OR restaurant_id IS NULL OR courier_id IS NULL
+           OR address_id IS NULL OR total_amount IS NULL
+    ), 'C.6: не заполнены поля тестового заказа';
+    ASSERT NOT EXISTS (
+        SELECT FROM "order" o JOIN courier c USING (courier_id)
+        WHERE o.order_timestamp < c.hire_date
+           OR (c.status = 'уволен' AND (o.status <> 'доставлен' OR o.delivery_timestamp >= c.dismissal_date))
+    ), 'Курьер назначен вне периода работы';
+
     ASSERT (SELECT count(*) = 40 AND count(DISTINCT address_id) = 40 FROM client_address);
     ASSERT NOT EXISTS (SELECT FROM restaurant JOIN client_address USING (address_id));
     ASSERT NOT EXISTS (
@@ -530,6 +541,11 @@ ROLLBACK;
 BEGIN;
 CALL insert_test_data(1000);
 SET CONSTRAINTS ALL IMMEDIATE;
+DO $$
+BEGIN
+    ASSERT (SELECT count(*) = 5000 AND count(courier_id) = 5000 FROM "order");
+END;
+$$;
 
 EXPLAIN (ANALYZE, TIMING OFF)
 SELECT c.courier_id,

@@ -138,15 +138,19 @@ BEGIN
             buyer := 1 + (address_index-1)/4;
             invoice_status := CASE WHEN j <= 2 THEN order_states[4]
                                    ELSE order_states[1+floor(random()*cardinality(order_states))::int] END;
-            courier_key := CASE WHEN invoice_status = 'в_доставке' OR (i=1 AND j=1)
-                                THEN active_couriers[1+floor(random()*cardinality(active_couriers))::int]
-                                WHEN invoice_status = 'доставлен'
-                                THEN cohort_couriers[1+floor(random()*value)::int] END;
             order_time := earliest + interval '7 days' +
                 (latest - earliest - interval '7 days') *
                 CASE WHEN j=1 THEN random()*0.4 WHEN j=2 THEN 0.6+random()*0.4 ELSE random() END;
             delivery_time := CASE WHEN invoice_status = 'доставлен'
                                   THEN least(latest, order_time + interval '20 minutes' + random()*interval '1 hour') END;
+
+            -- В этой партии дата увольнения всегда CURRENT_DATE.
+            -- Первую доставку закрепляем за действующим курьером.
+            IF delivery_time < CURRENT_DATE AND NOT (i = 1 AND j = 1) THEN
+                courier_key := cohort_couriers[1 + floor(random()*value)::int];
+            ELSE
+                courier_key := active_couriers[1 + floor(random()*cardinality(active_couriers))::int];
+            END IF;
 
             -- Выбор без возвращения из пяти позиций меню, без сканирования product.
             SELECT array_agg(n ORDER BY random()) INTO choices FROM generate_series(1,5) n;
