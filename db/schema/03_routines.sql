@@ -2,7 +2,8 @@ SET search_path = malyshev_food, exts, pg_catalog;
 CREATE SEQUENCE test_data_number;
 
 CREATE PROCEDURE insert_test_data(value int)
-LANGUAGE plpgsql SET search_path = malyshev_food, exts, pg_catalog AS $$
+LANGUAGE plpgsql SET search_path = malyshev_food, exts, pg_catalog
+SET foodexpress.generating_data = 'true' AS $$
 DECLARE
     clients uuid[];
     locations uuid[];
@@ -184,7 +185,23 @@ BEGIN
                 END LOOP;
             END IF;
         END LOOP;
+
+        -- Все отзывы этого ресторана уже добавлены. Блюда без отзывов сохраняют NULL.
+        UPDATE product p SET rating = scores.mean_rating
+        FROM (
+            SELECT entity_id, round(avg(rating), 2) AS mean_rating
+            FROM review
+            WHERE entity_type = 'блюдо' AND entity_id = ANY(dishes)
+            GROUP BY entity_id
+        ) scores
+        WHERE p.product_id = scores.entity_id;
+
+        UPDATE restaurant SET rating = (
+            SELECT round(avg(rating), 2) FROM review
+            WHERE entity_type = 'ресторан' AND entity_id = restaurant_key
+        ) WHERE restaurant_id = restaurant_key;
     END LOOP;
+
     -- Каждая партия имеет своих курьеров. Предыдущие выплаты остаются действительными.
     WITH monthly AS (
         SELECT c.courier_id, m.month_date,

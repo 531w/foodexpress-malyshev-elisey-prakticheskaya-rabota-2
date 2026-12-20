@@ -211,5 +211,45 @@ END;
 $$;
 
 CREATE TRIGGER rating_change
-AFTER INSERT OR UPDATE OR DELETE ON review
+AFTER UPDATE OR DELETE ON review
 FOR EACH ROW EXECUTE FUNCTION rating_change();
+
+CREATE TRIGGER rating_change_insert
+AFTER INSERT ON review
+FOR EACH ROW
+WHEN (current_setting('foodexpress.generating_data', true) IS DISTINCT FROM 'true')
+EXECUTE FUNCTION rating_change();
+
+-- Параметр может установить и пользователь. Проверка ставится в очередь
+-- в момент INSERT и остаётся в ней после сброса параметра.
+CREATE FUNCTION check_batch_rating() RETURNS trigger
+LANGUAGE plpgsql SET search_path = malyshev_food, pg_catalog AS $$
+DECLARE
+    stored_rating numeric;
+    expected_rating numeric;
+BEGIN
+    IF NEW.entity_type = 'блюдо' THEN
+        SELECT rating INTO stored_rating FROM product
+        WHERE product_id = NEW.entity_id FOR NO KEY UPDATE;
+    ELSE
+        SELECT rating INTO stored_rating FROM restaurant
+        WHERE restaurant_id = NEW.entity_id FOR NO KEY UPDATE;
+    END IF;
+
+    SELECT round(avg(rating), 2) INTO expected_rating
+    FROM review WHERE entity_type = NEW.entity_type AND entity_id = NEW.entity_id;
+
+    IF stored_rating IS DISTINCT FROM expected_rating THEN
+        RAISE EXCEPTION 'Рейтинг не соответствует отзывам для объекта %', NEW.entity_id
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'batch_rating_integrity';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER batch_rating_integrity
+AFTER INSERT ON review DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+WHEN (NEW.entity_type IN ('блюдо', 'ресторан')
+      AND current_setting('foodexpress.generating_data', true) = 'true')
+EXECUTE FUNCTION check_batch_rating();

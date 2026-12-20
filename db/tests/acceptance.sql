@@ -34,18 +34,22 @@ WHERE schemaname = 'malyshev_food' AND has_table_privilege(quote_ident(schemanam
 
 SELECT count(*) AS orders_before_generation FROM "order";
 SAVEPOINT small_batch;
+SET LOCAL foodexpress.generating_data = 'false';
 CALL insert_test_data(1);
 CALL insert_test_data(1);
 SET CONSTRAINTS ALL IMMEDIATE;
 DO $$
 BEGIN
+    ASSERT current_setting('foodexpress.generating_data') = 'false';
     ASSERT (SELECT count(*) = 2 FROM courier WHERE status <> 'уволен');
     ASSERT (SELECT count(*) = 10 FROM payment);
     ASSERT (SELECT count(*) = 12 FROM courier_pay);
 END;
 $$;
 ROLLBACK TO SAVEPOINT small_batch;
+SET LOCAL foodexpress.generating_data = 'false';
 RELEASE SAVEPOINT small_batch;
+SET LOCAL foodexpress.generating_data = 'false';
 
 CALL insert_test_data(10);
 
@@ -158,6 +162,7 @@ DECLARE
     target record;
     another record;
     old_review uuid;
+    failed_check text;
     row_count_before bigint;
 BEGIN
     SELECT restaurant_id INTO rid FROM restaurant LIMIT 1;
@@ -215,6 +220,19 @@ BEGIN
     WHERE o.restaurant_id <> target.restaurant_id
       AND NOT EXISTS (SELECT 1 FROM review r WHERE r.entity_type = 'блюдо' AND r.entity_id = os.product_id)
     LIMIT 1;
+    -- Попытка пропустить обновление рейтинга и сбросить параметр перед проверкой.
+    BEGIN
+        SET LOCAL foodexpress.generating_data = 'true';
+        INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
+        VALUES (LOCALTIMESTAMP, target.product_id, 'блюдо', target.order_id, 'Проверка', 4);
+        SET LOCAL foodexpress.generating_data = 'false';
+        SET CONSTRAINTS batch_rating_integrity IMMEDIATE;
+        RAISE EXCEPTION 'Устаревший рейтинг принят';
+    EXCEPTION WHEN check_violation THEN
+        GET STACKED DIAGNOSTICS failed_check = CONSTRAINT_NAME;
+        ASSERT failed_check = 'batch_rating_integrity';
+    END;
+
     INSERT INTO review (review_timestamp, entity_id, entity_type, order_id, description, rating)
     VALUES (LOCALTIMESTAMP, target.product_id, 'блюдо', target.order_id, 'Тест', 4)
     RETURNING review_id INTO old_review;
